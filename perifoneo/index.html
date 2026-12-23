@@ -217,7 +217,9 @@ db.tracks.forEach(drawTrack); db.plans.forEach(drawPlan);
 /* ---------- pines de i10 ---------- */
 db.pins = db.pins || [];
 db.seeded = db.seeded || [];
-const SEED = [{id: 'sv-45m-881', name: 'i10 hatchback gris', note: 'Visto en Street View. Calle 45-M, cerca del #881 (i10 de 1a generación, no sedán).', lat: 21.08611, lng: -89.65888, t: 0, sv: true}];
+const SEED = [{id: 'sv-45m-881', name: 'i10 hatchback gris', note: 'Visto en Street View. Calle 45-M, cerca del #881 (i10 de 1a generación, no sedán).', lat: 21.08611, lng: -89.65888, t: 0, sv: true},
+  {id: 'sv-53b-855', name: 'Grand i10 blanco', note: 'Visto en Street View (Las Américas 2). Calle 53-B, cerca del #855, lado sur. Modelo nuevo, visto de frente (puede ser sedán).', lat: 21.07668, lng: -89.65734, t: 0, sv: true},
+  {id: 'sv-106-135', name: 'Grand i10 gris hatchback', note: 'Visto en Street View (Las Américas 2). Calle 106, cerca del #135. Hatchback, sin cajuela.', lat: 21.08206, lng: -89.65932, t: 0, sv: true}];
 SEED.forEach(p => { if (!db.seeded.includes(p.id)) { db.pins.push(p); db.seeded.push(p.id); } });
 save();
 const kLayers = {};
