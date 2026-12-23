@@ -56,6 +56,11 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .modal .box{background:#1b1e22;border-radius:16px;padding:18px;width:100%;max-width:380px}
 .modal input{width:100%;font:inherit;font-size:16px;padding:12px;border-radius:10px;border:1px solid #3a3f45;background:#121417;color:var(--ink);margin:10px 0}
 .modal .row button{background:#2c3036}.modal .row .ok{background:var(--acc);color:#2b2300;font-weight:700}
+#pinBtn{position:fixed;right:12px;bottom:calc(env(safe-area-inset-bottom) + 150px);z-index:1000;min-height:56px;border-radius:28px;padding:0 18px;background:#ff2d55;color:#fff;font-weight:800;font-size:16px}
+#pinBtn.armed{background:#fff;color:#ff2d55;outline:3px solid #ff2d55}
+.pin{display:inline-block;background:#ff2d55;color:#fff;font:800 11px/1 system-ui,sans-serif;padding:4px 7px;border-radius:10px;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.5);white-space:nowrap;transform:translate(-50%,-130%)}
+.pin.sv{background:#bf5af2}
+.leaflet-div-icon.pinwrap{background:none;border:0}
 .toast{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 70px);transform:translateX(-50%);background:#000c;color:#fff;padding:10px 16px;border-radius:12px;z-index:1300;font-size:14px;max-width:90%;text-align:center;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.on{opacity:1}
 </style>
@@ -69,6 +74,8 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   <div class="chip">Total cubierto<b id="kmAll">0.0 km</b></div>
   <div class="chip" id="accChip">GPS…</div>
 </div>
+
+<button id="pinBtn">+ i10</button>
 
 <div class="bottom">
   <div class="planbar" id="planbar">
@@ -94,6 +101,9 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   <h2>Recorridos grabados</h2>
   <small>Lo pintado es lo que ya cubriste. Toca el nombre para renombrar.</small>
   <div id="trackList"></div>
+  <h2>Carros i10 marcados</h2>
+  <small>Rosa: los que marcaste en la calle. Morado: vistos en Street View. Toca el nombre para cambiarlo.</small>
+  <div id="pinList"></div>
   <h2>Rutas planeadas</h2>
   <small>Líneas amarillas punteadas: lo que quieres recorrer.</small>
   <div id="planList"></div>
@@ -130,7 +140,7 @@ const MINSTEP = 4;          // guardar un punto cada 4 m o más
 const JUMP = 300;           // salto mayor a 300 m = nuevo tramo
 
 /* ---------- datos ---------- */
-let db = {tracks: [], plans: [], active: null};
+let db = {tracks: [], plans: [], pins: [], active: null};
 try { const r = localStorage.getItem(KEY); if (r) db = Object.assign(db, JSON.parse(r)); } catch (e) {}
 let saveT = null;
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { toast('No se pudo guardar: memoria llena'); } };
@@ -204,8 +214,33 @@ function drawPlan(p) {
 map.on('zoomend', () => { const w = weight(); Object.values(tLayers).forEach(l => l.setStyle({weight: w})); });
 db.tracks.forEach(drawTrack); db.plans.forEach(drawPlan);
 
+/* ---------- pines de i10 ---------- */
+db.pins = db.pins || [];
+db.seeded = db.seeded || [];
+const SEED = [{id: 'sv-45m-881', name: 'i10 hatchback gris', note: 'Visto en Street View. Calle 45-M, cerca del #881 (i10 de 1a generación, no sedán).', lat: 21.08611, lng: -89.65888, t: 0, sv: true}];
+SEED.forEach(p => { if (!db.seeded.includes(p.id)) { db.pins.push(p); db.seeded.push(p.id); } });
+save();
+const kLayers = {};
+function drawPin(p) {
+  if (kLayers[p.id]) { map.removeLayer(kLayers[p.id]); delete kLayers[p.id]; }
+  if (p.hidden) return;
+  const icon = L.divIcon({className: 'pinwrap', html: `<span class="pin${p.sv ? ' sv' : ''}">i10</span>`, iconSize: [0, 0]});
+  const when = p.t ? new Date(p.t).toLocaleString('es-MX', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}) : '';
+  kLayers[p.id] = L.marker([p.lat, p.lng], {icon}).addTo(map).bindPopup(`<b>${esc(p.name)}</b>${p.note ? '<br>' + esc(p.note) : ''}${when ? '<br><small>' + esc(when) + '</small>' : ''}`);
+}
+db.pins.forEach(drawPin);
+const pinLabel = () => { $('#pinBtn').textContent = '+ i10 (' + db.pins.length + ')'; };
+pinLabel();
+let pinMode = false;
+function addPin(lat, lng, how) {
+  const n = db.pins.filter(x => !x.sv).length + 1;
+  const p = {id: uid(), name: 'i10 #' + n, note: how, lat: +lat.toFixed(6), lng: +lng.toFixed(6), t: Date.now()};
+  db.pins.push(p); save(); drawPin(p); pinLabel(); renderList();
+  toast('i10 marcado 📍 (' + db.pins.length + ' en total)');
+}
+
 /* ---------- GPS ---------- */
-let watchId = null, me = null, meAcc = null, follow = true, first = true;
+let watchId = null, me = null, meAcc = null, follow = true, first = true, lastFix = null;
 let rec = db.active ? db.tracks.find(t => t.id === db.active) : null;
 let running = false, runSince = 0, wake = null, hiddenAt = 0;
 
@@ -222,6 +257,7 @@ function onErr(e) {
 }
 function onPos(p) {
   const {latitude: la, longitude: lo, accuracy: ac} = p.coords, ll = [la, lo];
+  lastFix = {la, lo, ac, t: Date.now()};
   if (!me) {
     meAcc = L.circle(ll, {radius: ac, color: '#0a84ff', weight: 1, fillOpacity: .12, interactive: false}).addTo(map);
     me = L.circleMarker(ll, {radius: 8, color: '#fff', weight: 3, fillColor: '#0a84ff', fillOpacity: 1}).addTo(map);
@@ -314,7 +350,9 @@ function updPlanInfo() {
   if (!plan) return;
   $('#planInfo').textContent = plan.length < 2 ? 'Toca el mapa para marcar la ruta, punto por punto (en cada esquina).' : `${plan.length} puntos · ${segKm([plan]).toFixed(2)} km`;
 }
-map.on('click', e => { if (!plan) return; plan.push([+e.latlng.lat.toFixed(6), +e.latlng.lng.toFixed(6)]); planLine.setLatLngs(plan); updPlanInfo(); });
+map.on('click', e => {
+  if (pinMode) { pinMode = false; $('#pinBtn').classList.remove('armed'); addPin(e.latlng.lat, e.latlng.lng, 'Marcado en el mapa'); return; }
+  if (!plan) return; plan.push([+e.latlng.lat.toFixed(6), +e.latlng.lng.toFixed(6)]); planLine.setLatLngs(plan); updPlanInfo(); });
 $('#planBtn').onclick = () => { follow = false; $('#centerBtn').classList.add('off'); planMode(true); };
 $('#planUndo').onclick = () => { if (plan && plan.length) { plan.pop(); planLine.setLatLngs(plan); updPlanInfo(); } };
 $('#planCancel').onclick = () => planMode(false);
@@ -325,6 +363,13 @@ $('#planSave').onclick = async () => {
   if (name === null) return;
   const p = {id: uid(), name: name || 'Ruta ' + (db.plans.length + 1), pts};
   db.plans.push(p); save(); planMode(false); drawPlan(p); renderList(); toast('Ruta guardada');
+};
+
+$('#pinBtn').onclick = () => {
+  if (pinMode) { pinMode = false; $('#pinBtn').classList.remove('armed'); toast('Cancelado'); return; }
+  if (lastFix && Date.now() - lastFix.t < 20000 && lastFix.ac <= 40) { addPin(lastFix.la, lastFix.lo, 'Marcado con GPS (±' + Math.round(lastFix.ac) + ' m)'); return; }
+  pinMode = true; $('#pinBtn').classList.add('armed');
+  toast('Sin GPS preciso: toca el mapa donde está el carro', 4000);
 };
 
 /* ---------- lista ---------- */
@@ -338,19 +383,29 @@ function itemHTML(o, kind) {
     <button data-a="vis">${o.hidden ? 'Mostrar' : 'Ocultar'}</button>
     <button data-a="del" class="del">Borrar</button></div>`;
 }
+function pinHTML(p) {
+  const when = p.t ? new Date(p.t).toLocaleDateString('es-MX', {day: 'numeric', month: 'short'}) : 'Street View';
+  return `<div class="item" data-id="${esc(p.id)}" data-k="k">
+    <span class="dot" style="background:${p.sv ? '#bf5af2' : '#ff2d55'}"></span>
+    <div class="nm" data-a="ren">${esc(p.name)}<div>${esc(when)}${p.note ? ' · ' + esc(p.note) : ''}</div></div>
+    <button data-a="go">Ver</button>
+    <button data-a="del" class="del">Borrar</button></div>`;
+}
 function renderList() {
+  $('#pinList').innerHTML = db.pins.length ? db.pins.slice().reverse().map(pinHTML).join('') : '<div class="empty">Sin i10 marcados. Usa el botón rosa "+ i10".</div>';
   $('#trackList').innerHTML = db.tracks.length ? db.tracks.slice().reverse().map(t => itemHTML(t, 't')).join('') : '<div class="empty">Todavía no hay recorridos.</div>';
   $('#planList').innerHTML = db.plans.length ? db.plans.slice().reverse().map(p => itemHTML(p, 'p')).join('') : '<div class="empty">Sin rutas. Usa "Planear ruta".</div>';
 }
 $('#sheet').addEventListener('click', async e => {
   const b = e.target.closest('[data-a]'), it = e.target.closest('.item');
   if (!b || !it) return;
-  const k = it.dataset.k, list = k === 't' ? db.tracks : db.plans, o = list.find(x => x.id === it.dataset.id);
+  const k = it.dataset.k, list = k === 't' ? db.tracks : k === 'k' ? db.pins : db.plans, o = list.find(x => x.id === it.dataset.id);
   if (!o) return;
-  const redraw = k === 't' ? drawTrack : drawPlan;
+  const redraw = k === 't' ? drawTrack : k === 'k' ? drawPin : drawPlan;
   const a = b.dataset.a;
   if (a === 'ren') { const n = await ask('Nuevo nombre', o.name); if (n) { o.name = n; save(); renderList(); } }
   if (a === 'vis') { o.hidden = !o.hidden; redraw(o); save(); renderList(); }
+  if (a === 'go' && k === 'k') { follow = false; $('#centerBtn').classList.add('off'); map.setView([o.lat, o.lng], 19); $('#sheet').classList.remove('open'); setTimeout(() => kLayers[o.id] && kLayers[o.id].openPopup(), 300); return; }
   if (a === 'go') {
     o.hidden = false; redraw(o); save(); renderList();
     const l = (k === 't' ? tLayers : pLayers)[o.id];
@@ -360,7 +415,7 @@ $('#sheet').addEventListener('click', async e => {
     if (!b.classList.contains('sure')) { b.classList.add('sure'); b.textContent = '¿Seguro?'; setTimeout(() => { b.classList.remove('sure'); b.textContent = 'Borrar'; }, 3000); return; }
     if (k === 't' && rec && o.id === rec.id) { rec = null; running = false; db.active = null; wakeOff(); syncButtons(); }
     o.hidden = true; redraw(o);
-    if (k === 't') db.tracks = db.tracks.filter(x => x !== o); else db.plans = db.plans.filter(x => x !== o);
+    if (k === 't') db.tracks = db.tracks.filter(x => x !== o); else if (k === 'k') { db.pins = db.pins.filter(x => x !== o); pinLabel(); } else db.plans = db.plans.filter(x => x !== o);
     save(); renderList(); stats();
   }
 });
@@ -388,6 +443,7 @@ $('#expGpx').onclick = () => {
     t.segs.filter(g => g.length).forEach(g => { s += '<trkseg>' + g.map(p => `<trkpt lat="${p[0]}" lon="${p[1]}">${p[2] ? `<time>${new Date(p[2] * 1000).toISOString()}</time>` : ''}</trkpt>`).join('') + '</trkseg>'; });
     s += '</trk>\n';
   });
+  db.pins.forEach(p => { s += `<wpt lat="${p.lat}" lon="${p.lng}"><name>${esc(p.name)}</name>${p.note ? `<desc>${esc(p.note)}</desc>` : ''}</wpt>\n`; });
   db.plans.forEach(p => { s += `<rte><name>${esc(p.name)}</name>` + p.pts.map(q => `<rtept lat="${q[0]}" lon="${q[1]}"/>`).join('') + '</rte>\n'; });
   download(`perifoneo-${stamp()}.gpx`, s + '</gpx>', 'application/gpx+xml');
 };
@@ -398,19 +454,21 @@ $('#expKml').onclick = () => {
     s += `<Placemark><name>${esc(t.name)}</name><Style><LineStyle><color>${col(t.color)}</color><width>6</width></LineStyle></Style><LineString><coordinates>${g.map(p => p[1] + ',' + p[0]).join(' ')}</coordinates></LineString></Placemark>\n`;
   }));
   db.plans.forEach(p => { s += `<Placemark><name>${esc(p.name)} (planeada)</name><Style><LineStyle><color>ff0ad6ff</color><width>3</width></LineStyle></Style><LineString><coordinates>${p.pts.map(q => q[1] + ',' + q[0]).join(' ')}</coordinates></LineString></Placemark>\n`; });
+  db.pins.forEach(p => { s += `<Placemark><name>${esc(p.name)}</name>${p.note ? `<description>${esc(p.note)}</description>` : ''}<Point><coordinates>${p.lng},${p.lat}</coordinates></Point></Placemark>\n`; });
   download(`perifoneo-${stamp()}.kml`, s + '</Document></kml>', 'application/vnd.google-earth.kml+xml');
 };
-$('#expJson').onclick = () => download(`perifoneo-respaldo-${stamp()}.json`, JSON.stringify({tracks: db.tracks, plans: db.plans}), 'application/json');
+$('#expJson').onclick = () => download(`perifoneo-respaldo-${stamp()}.json`, JSON.stringify({tracks: db.tracks, plans: db.plans, pins: db.pins}), 'application/json');
 
 $('#imp').onchange = async e => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f) return;
   try {
-    const txt = await f.text(); let nT = 0, nP = 0;
+    const txt = await f.text(); let nT = 0, nP = 0, nK = 0;
     if (/\.json$/i.test(f.name) || txt.trim().startsWith('{')) {
       const d = JSON.parse(txt);
       (d.tracks || []).forEach(t => { if (Array.isArray(t.segs) && !db.tracks.some(x => x.id === t.id)) { db.tracks.push(t); nT++; } });
       (d.plans || []).forEach(p => { if (Array.isArray(p.pts) && !db.plans.some(x => x.id === p.id)) { db.plans.push(p); nP++; } });
+      (d.pins || []).forEach(p => { if (typeof p.lat === 'number' && !db.pins.some(x => x.id === p.id)) { db.pins.push(p); nK++; } });
     } else {
       const x = new DOMParser().parseFromString(txt, 'application/xml');
       const nm = (el, def) => (el.getElementsByTagName('name')[0] || {}).textContent || def;
@@ -422,6 +480,8 @@ $('#imp').onchange = async e => {
         const pts = [...r.getElementsByTagName('rtept')].map(p => [+p.getAttribute('lat'), +p.getAttribute('lon')]);
         if (pts.length > 1) { db.plans.push({id: uid(), name: nm(r, 'Ruta importada'), pts}); nP++; }
       });
+      [...x.getElementsByTagName('wpt')].forEach(w => { const la = +w.getAttribute('lat'), lo = +w.getAttribute('lon'); if (la && lo) { db.pins.push({id: uid(), name: nm(w, 'i10'), note: (w.getElementsByTagName('desc')[0] || {}).textContent || '', lat: la, lng: lo, t: Date.now()}); nK++; } });
+      [...x.getElementsByTagName('Point')].forEach(pt => { const c = ((pt.getElementsByTagName('coordinates')[0] || {}).textContent || '').trim().split(','); const pm = pt.closest('Placemark'); if (c.length >= 2) { db.pins.push({id: uid(), name: pm ? nm(pm, 'i10') : 'i10', note: pm ? ((pm.getElementsByTagName('description')[0] || {}).textContent || '') : '', lat: +(+c[1]).toFixed(6), lng: +(+c[0]).toFixed(6), t: Date.now()}); nK++; } });
       [...x.getElementsByTagName('LineString')].forEach(ls => {
         const c = (ls.getElementsByTagName('coordinates')[0] || {}).textContent || '';
         const pts = c.trim().split(/\s+/).map(v => v.split(',')).filter(v => v.length >= 2).map(v => [+(+v[1]).toFixed(6), +(+v[0]).toFixed(6)]);
@@ -431,15 +491,16 @@ $('#imp').onchange = async e => {
     }
     save(); Object.values(tLayers).concat(Object.values(pLayers)).forEach(l => map.removeLayer(l));
     for (const k in tLayers) delete tLayers[k]; for (const k in pLayers) delete pLayers[k];
-    db.tracks.forEach(drawTrack); db.plans.forEach(drawPlan); renderList(); stats();
-    toast(`Importado: ${nT} recorridos, ${nP} rutas`);
+    for (const k in kLayers) { map.removeLayer(kLayers[k]); delete kLayers[k]; }
+    db.tracks.forEach(drawTrack); db.plans.forEach(drawPlan); db.pins.forEach(drawPin); pinLabel(); renderList(); stats();
+    toast(`Importado: ${nT} recorridos, ${nP} rutas, ${nK} i10`);
   } catch (er) { toast('No se pudo leer el archivo'); }
 };
 
 /* ---------- arranque ---------- */
 if (rec) { rec.segs = rec.segs || [[]]; toast('Tienes un recorrido en pausa. Dale Continuar o Terminar.', 5000); }
 syncButtons(); stats(); renderList(); startGPS();
-const all = [...Object.values(tLayers), ...Object.values(pLayers)];
+const all = [...Object.values(tLayers), ...Object.values(pLayers), ...Object.values(kLayers)];
 if (all.length) { const b = L.featureGroup(all).getBounds(); if (b.isValid()) { map.fitBounds(b, {padding: [40, 40]}); first = false; follow = false; } }
 }
 </script>
